@@ -1,6 +1,6 @@
 // Кэширует только оболочку программы на случай обрыва связи; данные всегда берутся из базы.
 // Файлы программы всегда сверяются с сервером (cache: 'no-cache'), чтобы обновления доходили сразу.
-const CACHE = '4dep-shell-v5';
+const CACHE = '4dep-shell-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE)
   .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
