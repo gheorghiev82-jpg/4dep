@@ -151,6 +151,15 @@ button.danger { color: var(--bad); border-color: var(--bad); }
   .cl-wkcol { width: 100%; flex: none; }
   .cl-sum { align-items: flex-start; }
 }
+/* списки задач */
+.tk-sum { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }
+.tk-st { display: inline-block; padding: 1px 8px; border: 1px solid; border-radius: 99px; font-size: 12px; white-space: nowrap; color: #101828; }
+.tk-late { color: #b42318; font-weight: 600; }
+td.tk-late { background: #fee4e2; }
+table.tk tr.tk-grp td { background: #101828; color: #fff; font-weight: 600; }
+table.tk td.tk-note { background: #eff8ff; color: #175cd3; }
+table.tk tr.tk-done td:first-child b, table.tk tr.tk-na td:first-child b { font-weight: 500; }
+table.tk tr.tk-na td { color: #98a2b3; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff;
   padding: 10px 16px; border-radius: 10px; max-width: 90vw; z-index: 10; }
 @media (max-width: 600px) {

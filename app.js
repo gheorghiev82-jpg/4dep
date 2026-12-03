@@ -648,7 +648,7 @@ async function viewChecklist(s) {
   ]);
   if (d.error) { $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="err">${esc(errText(d.error))}</p>`; return; }
   const defs = (d.data || []).map((r) => r.def);
-  if (!defs.length) { $view.innerHTML = `<h1>${esc(s.title)}</h1><div class="card"><p class="muted">Раздел переносится из «${esc(s.source_sheet)}». Формы появятся на следующем этапе.</p></div>`; return; }
+  if (!defs.length) return viewTasks(s);                     // без месячных задач — список задач (открытие магазинов, хоз план)
   const boss = isAdmin(), t = tzToday(), curYm = clCurYm(t), mixed = s.id === 'daily_hoz1';
   const ui = { ym: curYm, busy: false, rej: null, reqEd: null, edit: {}, decEd: null, own: {}, marks: [], A: null };
   $view.innerHTML = `<h1>${esc(s.title)}</h1><div id="cl" class="card"><p class="muted">Загрузка…</p></div><dialog id="clhelp" class="card" style="max-width:760px;width:94vw"></dialog>`;
@@ -824,6 +824,115 @@ async function viewChecklist(s) {
   });
 
   if (await load()) draw(); else root.innerHTML = '<p class="err">Не удалось загрузить отметки.</p>';
+}
+
+// ---------- списки задач (открытие магазинов, хоз план) ----------
+// Таблица project_tasks: этап, задача, результат, ответственный, исполнитель, сроки, статус, комментарий.
+const TASK_ST = { new: ['не взята в работу', '#f2f4f7', '#98a2b3'], work: ['в работе', '#fef7c3', '#eaaa08'], done: ['выполнено', '#dcfae6', '#17b26a'], na: ['нет необходимости', '#ffffff', '#d0d5dd'] };
+const TASK_FIELDS = [
+  ['task', 'Задача', 'area'], ['product', 'Результат / пояснение', 'area'], ['grp', 'Этап (раздел)', 'text'], ['status', 'Статус', 'status'],
+  ['responsible', 'Ответственный', 'text'], ['executor', 'Исполнитель', 'text'],
+  ['plan_date', 'Срок план', 'date'], ['fact_date', 'Срок факт', 'date'], ['comment', 'Комментарий', 'area'],
+];
+const stBadge = (st) => { const x = TASK_ST[st] || TASK_ST.new; return `<span class="tk-st" style="background:${x[1]};border-color:${x[2]}">${x[0]}</span>`; };
+
+async function viewTasks(s) {
+  $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="muted">Загрузка…</p>`;
+  const [r, canEdit] = await Promise.all([
+    sb.from('project_tasks').select('*').eq('section_id', s.id).order('sort').order('id'),
+    canEditSection(s),
+  ]);
+  if (r.error) { $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="err">${esc(errText(r.error))}</p>`; return; }
+  const data = r.data || [], t = tzToday();
+  const tasks = data.filter((x) => !x.is_note);
+  const late = (x) => x.plan_date && x.plan_date < t && (x.status === 'new' || x.status === 'work');
+  const cnt = (st) => tasks.filter((x) => x.status === st).length, nLate = tasks.filter(late).length;
+  $view.innerHTML = `<h1>${esc(s.title)}</h1>
+    <div class="tk-sum">Всего задач: <b>${tasks.length}</b> · ${stBadge('done')} <b>${cnt('done')}</b> · ${stBadge('work')} <b>${cnt('work')}</b> · ${stBadge('new')} <b>${cnt('new')}</b> · ${stBadge('na')} <b>${cnt('na')}</b>
+      ${nLate ? ` · <span class="tk-late">просрочено: <b>${nLate}</b></span>` : ''}</div>
+    <div class="row" style="margin:10px 0 12px">
+      ${canEdit ? '<button class="primary" id="tknew" style="width:auto;margin:0">+ Задача</button>' : ''}
+      <input id="tkq" type="search" placeholder="Поиск: задача, исполнитель, комментарий" style="flex:1;min-width:220px">
+      <select id="tkst" style="width:auto"><option value="">все статусы</option><option value="open">не выполненные</option>
+        ${Object.entries(TASK_ST).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>
+    </div>
+    <div class="card" style="overflow-x:auto"><table class="tk">
+      <thead><tr><th>Задача</th><th>Ответственный</th><th>Исполнитель</th><th>План</th><th>Факт</th><th>Статус</th><th>Комментарий</th></tr></thead>
+      <tbody id="tkrows"></tbody></table></div>
+    ${canEdit ? '<p class="muted">Нажмите на задачу, чтобы изменить статус, сроки или комментарий.</p>' : ''}
+    <dialog id="tkdlg" class="card" style="max-width:600px;width:94vw"><form id="tkf"></form></dialog>`;
+  const draw = () => {
+    const q = document.getElementById('tkq').value.trim().toLowerCase(), st = document.getElementById('tkst').value;
+    const ok = (x) => x.is_note ? !q && !st
+      : (!st || (st === 'open' ? (x.status === 'new' || x.status === 'work') : x.status === st)) &&
+        (!q || [x.task, x.product, x.responsible, x.executor, x.comment, x.grp].join(' ').toLowerCase().includes(q));
+    let h = '', g = undefined;
+    data.filter(ok).forEach((x) => {
+      if ((x.grp || '') !== g) { g = x.grp || ''; if (g) h += `<tr class="tk-grp"><td colspan="7">${esc(g)}</td></tr>`; }
+      if (x.is_note) { h += `<tr data-id="${x.id}"${canEdit ? ' class="click"' : ''}><td colspan="7" class="tk-note">ℹ️ ${esc(x.task)}</td></tr>`; return; }
+      h += `<tr data-id="${x.id}" class="${canEdit ? 'click ' : ''}tk-${x.status}">
+        <td><b>${esc(x.task)}</b>${x.product ? `<br><small class="muted">${esc(x.product)}</small>` : ''}</td>
+        <td>${esc(x.responsible)}</td><td>${esc(x.executor).replace(/, /g, '<br>')}</td>
+        <td class="${late(x) ? 'tk-late' : ''}">${fmtDate(x.plan_date)}</td><td>${fmtDate(x.fact_date)}</td>
+        <td>${stBadge(x.status)}</td><td>${esc(x.comment)}</td></tr>`;
+    });
+    document.getElementById('tkrows').innerHTML = h || '<tr><td colspan="7" class="muted">Ничего не найдено.</td></tr>';
+  };
+  document.getElementById('tkq').oninput = draw;
+  document.getElementById('tkst').onchange = draw;
+  draw();
+  if (!canEdit) return;
+
+  const dlg = document.getElementById('tkdlg'), f = document.getElementById('tkf');
+  const openForm = (x) => {
+    const v = x || { status: 'new', grp: (data.filter((y) => !y.is_note).slice(-1)[0] || {}).grp || '' };
+    const note = x && x.is_note;
+    const fields = note ? [['task', 'Пояснение', 'area'], ['grp', 'Этап (раздел)', 'text']] : TASK_FIELDS;
+    const inp = ([k, lb, ty]) => {
+      const val = v[k] ?? '', id = `tk_${k}`;
+      if (ty === 'area') return `<label for="${id}">${lb}</label><textarea id="${id}" name="${k}" rows="${k === 'task' ? 3 : 2}"${k === 'task' ? ' required' : ''}>${esc(val)}</textarea>`;
+      if (ty === 'status') return `<label for="${id}">${lb}</label><select id="${id}" name="${k}">${Object.entries(TASK_ST).map(([kk, n]) => `<option value="${kk}"${val === kk ? ' selected' : ''}>${n[0]}</option>`).join('')}</select>`;
+      return `<label for="${id}">${lb}</label><input id="${id}" name="${k}" type="${ty}" value="${esc(val)}"${k === 'grp' ? ' list="tkgrps"' : ''}>`;
+    };
+    const grps = [...new Set(data.map((y) => y.grp).filter(Boolean))];
+    f.innerHTML = `<h2 style="margin-top:0">${x ? (note ? 'Пояснение' : 'Задача') : 'Новая задача'}</h2>
+      <div class="form2">${fields.map((fl) => `<div class="${fl[2] === 'area' ? 'wide' : ''}">${inp(fl)}</div>`).join('')}</div>
+      <datalist id="tkgrps">${grps.map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
+      ${x && x.updated_at ? `<p class="muted" style="font-size:13px">Изменено: ${fmtTime(x.updated_at)}</p>` : ''}
+      <div class="row" style="margin-top:16px">
+        <button class="primary" style="width:auto;margin:0" type="submit">Сохранить</button>
+        <button type="button" class="ghost" id="tkcancel">Отмена</button>
+        ${x && isAdmin() ? '<button type="button" class="ghost danger" id="tkdel" style="margin-left:auto">Удалить</button>' : ''}
+      </div><p class="err" id="tkerr"></p>`;
+    const el = f.elements;
+    if (el.status) el.status.onchange = () => { if (el.status.value === 'done' && !el.fact_date.value) el.fact_date.value = t; };   // выполнено — факт сегодня
+    document.getElementById('tkcancel').onclick = () => dlg.close();
+    const del = document.getElementById('tkdel');
+    if (del) del.onclick = async () => {
+      if (!confirm('Удалить эту строку? Запись останется в журнале.')) return;
+      const res = await sb.from('project_tasks').delete().eq('id', x.id);
+      if (res.error) { document.getElementById('tkerr').textContent = errText(res.error); return; }
+      dlg.close(); toast('Удалено'); viewTasks(s);
+    };
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const row = {};
+      fields.forEach(([k]) => { const val = el[k].value.trim(); row[k] = val === '' ? null : val; });
+      if (row.status === 'done' && !row.fact_date) row.fact_date = t;
+      const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+      const res = x ? await sb.from('project_tasks').update(row).eq('id', x.id)
+        : await sb.from('project_tasks').insert({ ...row, section_id: s.id, sort: Math.max(0, ...data.map((y) => y.sort)) + 10 });
+      btn.disabled = false;
+      if (res.error) { document.getElementById('tkerr').textContent = errText(res.error); return; }
+      dlg.close(); toast(x ? 'Сохранено' : 'Задача добавлена'); viewTasks(s);
+    };
+    dlg.showModal();
+  };
+  document.getElementById('tknew').onclick = () => openForm(null);
+  document.getElementById('tkrows').onclick = (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) openForm(data.find((y) => String(y.id) === tr.dataset.id));
+  };
 }
 
 async function viewDisc() {
