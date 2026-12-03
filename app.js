@@ -132,13 +132,35 @@ function viewSection(id) {
 const STATUS = { new: 'новая', open: 'в работе', done: 'выполнена', rejected: 'отказ' };
 const fmtDate = (d) => (d ? d.split('-').reverse().join('.') : '');
 
+const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+
+// Может ли текущий пользователь заполнять раздел (база всё равно проверяет сама).
+async function canEditSection(s) {
+  if (isAdmin()) return true;
+  const { data } = await sb.from('section_access').select('level').eq('user_id', state.me.id).eq('section_id', s.id);
+  return (data || []).some((x) => x.level === 'edit');
+}
+
+// Поля формы заявки: [колонка, подпись, тип]
+const REQ_FIELDS = [
+  ['number', '№ заявки', 'text'], ['submitted_at', 'Дата подачи', 'date'],
+  ['place', 'Место (магазин, кабинет)', 'text'], ['submitted_by', 'Кто подал', 'text'],
+  ['description', 'Описание', 'area'], ['executor', 'Исполнитель', 'text'],
+  ['rzp', 'РЗП', 'text'], ['cost', 'Стоимость', 'num'],
+  ['status', 'Статус', 'status'], ['resolved_at', 'Дата решения', 'date'], ['comment', 'Комментарий', 'area'],
+];
+
 async function viewRequests(s) {
   $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="muted">Загрузка…</p>`;
-  const { data, error } = await sb.from('requests').select('*').eq('section_id', s.id)
-    .order('submitted_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).limit(2000);
+  const [{ data, error }, canEdit] = await Promise.all([
+    sb.from('requests').select('*').eq('section_id', s.id)
+      .order('submitted_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).limit(5000),
+    canEditSection(s),
+  ]);
   if (error) { $view.innerHTML = `<p class="err">${esc(errText(error))}</p>`; return; }
   $view.innerHTML = `<h1>${esc(s.title)}</h1>
     <div class="row" style="margin-bottom:12px">
+      ${canEdit ? '<button class="primary" id="new" style="width:auto;margin:0">+ Новая заявка</button>' : ''}
       <input id="q" type="search" placeholder="Поиск: номер, место, описание, фамилия" style="flex:1;min-width:220px">
       <select id="st" style="width:auto"><option value="">все статусы</option>
         ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
@@ -146,14 +168,16 @@ async function viewRequests(s) {
     <p class="muted" id="cnt"></p>
     <div class="card" style="overflow-x:auto"><table>
       <thead><tr><th>№</th><th>Место</th><th>Кто подал</th><th>Описание</th><th>Подана</th><th>Решена</th><th>Исполнитель</th><th>Комментарий</th><th>Статус</th></tr></thead>
-      <tbody id="rows"></tbody></table></div>`;
+      <tbody id="rows"></tbody></table></div>
+    <dialog id="dlg" class="card" style="max-width:560px;width:94vw"><form id="df"></form></dialog>`;
   const draw = () => {
     const q = document.getElementById('q').value.trim().toLowerCase();
     const st = document.getElementById('st').value;
     const list = data.filter((r) => (!st || r.status === st) &&
-      (!q || [r.number, r.place, r.submitted_by, r.description, r.executor, r.comment].join(' ').toLowerCase().includes(q)));
-    document.getElementById('cnt').textContent = `Заявок: ${list.length} из ${data.length}`;
-    document.getElementById('rows').innerHTML = list.slice(0, 500).map((r) => `<tr>
+      (!q || [r.number, r.place, r.submitted_by, r.description, r.executor, r.comment, r.rzp].join(' ').toLowerCase().includes(q)));
+    document.getElementById('cnt').textContent = `Заявок: ${list.length} из ${data.length}` +
+      (list.length > 500 ? '. Показаны первые 500 — уточните поиск.' : '') + (canEdit ? ' Нажмите на заявку, чтобы изменить.' : '');
+    document.getElementById('rows').innerHTML = list.slice(0, 500).map((r) => `<tr data-id="${r.id}"${canEdit ? ' class="click"' : ''}>
       <td>${esc(r.number)}</td><td>${esc(r.place)}</td><td>${esc(r.submitted_by)}</td><td>${esc(r.description)}</td>
       <td>${fmtDate(r.submitted_at)}</td><td>${fmtDate(r.resolved_at)}</td><td>${esc(r.executor)}</td>
       <td>${esc(r.comment)}</td><td>${STATUS[r.status] || esc(r.status)}</td></tr>`).join('');
@@ -161,6 +185,66 @@ async function viewRequests(s) {
   document.getElementById('q').oninput = draw;
   document.getElementById('st').onchange = draw;
   draw();
+  if (!canEdit) return;
+
+  const dlg = document.getElementById('dlg'), df = document.getElementById('df');
+  const nextNumber = () => {
+    const nums = data.map((r) => parseInt(r.number, 10)).filter(Number.isFinite);
+    return nums.length ? String(Math.max(...nums) + 1) : '1';
+  };
+  const openForm = (r) => {
+    const v = r || { number: nextNumber(), submitted_at: today(), status: 'new' };
+    const input = ([f, h, t]) => {
+      const val = v[f] ?? '';
+      const id = `r_${f}`;
+      if (t === 'area') return `<label for="${id}">${h}</label><textarea id="${id}" name="${f}" rows="3" ${f === 'description' ? 'required' : ''}>${esc(val)}</textarea>`;
+      if (t === 'status') return `<label for="${id}">${h}</label><select id="${id}" name="${f}">
+        ${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${val === k ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      const type = t === 'num' ? 'number" step="any' : t;
+      return `<label for="${id}">${h}</label><input id="${id}" name="${f}" type="${type}" value="${esc(val)}">`;
+    };
+    df.innerHTML = `<h2 style="margin-top:0">${r ? `Заявка № ${esc(r.number || '—')}` : 'Новая заявка'}</h2>
+      <div class="form2">${REQ_FIELDS.map((f) => `<div class="${f[2] === 'area' ? 'wide' : ''}">${input(f)}</div>`).join('')}</div>
+      <div class="row" style="margin-top:16px">
+        <button class="primary" style="width:auto;margin:0" type="submit">Сохранить</button>
+        <button type="button" class="ghost" id="dcancel">Отмена</button>
+        ${r && isAdmin() ? '<button type="button" class="ghost danger" id="ddel" style="margin-left:auto">Удалить</button>' : ''}
+      </div><p class="err" id="derr"></p>`;
+    // Выполнена/отказ без даты решения — подставляем сегодня.
+    const el = df.elements;
+    el.status.onchange = () => { if (['done', 'rejected'].includes(el.status.value) && !el.resolved_at.value) el.resolved_at.value = today(); };
+    document.getElementById('dcancel').onclick = () => dlg.close();
+    const del = document.getElementById('ddel');
+    if (del) del.onclick = async () => {
+      if (!confirm(`Удалить заявку № ${r.number || ''}? Запись останется в журнале.`)) return;
+      const res = await sb.from('requests').delete().eq('id', r.id);
+      if (res.error) { document.getElementById('derr').textContent = errText(res.error); return; }
+      dlg.close(); toast('Заявка удалена'); viewRequests(s);
+    };
+    df.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const row = {};
+      REQ_FIELDS.forEach(([f, , t]) => {
+        const x = df.elements[f].value.trim();
+        row[f] = x === '' ? null : t === 'num' ? Number(x) : x;
+      });
+      if (row.resolved_at && row.submitted_at && row.resolved_at < row.submitted_at) {
+        document.getElementById('derr').textContent = 'Дата решения раньше даты подачи. Проверьте год.'; return;
+      }
+      const btn = df.querySelector('button[type=submit]'); btn.disabled = true;
+      const res = r ? await sb.from('requests').update(row).eq('id', r.id)
+        : await sb.from('requests').insert({ ...row, section_id: s.id });
+      btn.disabled = false;
+      if (res.error) { document.getElementById('derr').textContent = errText(res.error); return; }
+      dlg.close(); toast(r ? 'Заявка сохранена' : 'Заявка добавлена'); viewRequests(s);
+    };
+    dlg.showModal();
+  };
+  document.getElementById('new').onclick = () => openForm(null);
+  document.getElementById('rows').onclick = (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) openForm(data.find((x) => String(x.id) === tr.dataset.id));
+  };
 }
 
 // ---------- справочники ----------
