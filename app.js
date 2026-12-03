@@ -125,6 +125,7 @@ function viewSection(id) {
   const s = state.sections.find((x) => x.id === id);
   if (!s) { $view.innerHTML = '<p class="muted">Раздел не найден или закрыт для вас.</p>'; return; }
   if (s.kind === 'requests') return viewRequests(s);
+  if (s.kind === 'reference') return viewReference(s);
   $view.innerHTML = `<h1>${esc(s.title)}</h1><div class="card"><p class="muted">Раздел переносится из «${esc(s.source_sheet)}». Формы появятся на следующем этапе.</p></div>`;
 }
 
@@ -160,6 +161,95 @@ async function viewRequests(s) {
   document.getElementById('q').oninput = draw;
   document.getElementById('st').onchange = draw;
   draw();
+}
+
+// ---------- справочники ----------
+// Каждая категория — своя таблица. Поле 'title' лежит в колонке title, остальные — в data (jsonb).
+const REF_CATS = [
+  { id: 'fox_monthly', title: 'Fox Cloud — ежемесячный счёт', vatTotal: true,
+    fields: [['num', '№', 'num'], ['title', 'Предмет счёта'], ['amount', 'Сумма', 'num'], ['purpose', 'Назначение'], ['where', 'Где сейчас'], ['note', 'Примечание']] },
+  { id: 'annual', title: 'Годовая оплата',
+    fields: [['num', '№', 'num'], ['title', 'Предмет счёта'], ['amount', 'Сумма', 'num'], ['vat', 'НДС', 'num'], ['total', 'Всего', 'num'], ['note', 'Примечание']] },
+  { id: 'antenna', title: 'Orange — антенны 4G в торговой сети',
+    fields: [['title', 'Магазин'], ['phone', 'Номер']] },
+  { id: 'purchase', title: 'Процедура закупки ТМЦ',
+    fields: [['num', 'Шаг', 'num'], ['title', 'Что сделать']] },
+];
+const fmtNum = (v) => (v === null || v === undefined || v === '' ? '' : Number(v).toLocaleString('ru-RU', { maximumFractionDigits: 2 }));
+
+async function viewReference(s) {
+  $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="muted">Загрузка…</p>`;
+  const [r, acc] = await Promise.all([
+    sb.from('reference_items').select('*').eq('section_id', s.id).order('id'),
+    isAdmin() ? Promise.resolve({ data: [{ level: 'edit' }] })
+      : sb.from('section_access').select('level').eq('user_id', state.me.id).eq('section_id', s.id),
+  ]);
+  if (r.error) { $view.innerHTML = `<p class="err">${esc(errText(r.error))}</p>`; return; }
+  const canEdit = (acc.data || []).some((x) => x.level === 'edit');
+  const val = (it, f) => (f === 'title' ? it.title : (it.data || {})[f]);
+  const sortKey = (it) => { const n = Number((it.data || {}).num); return Number.isFinite(n) ? n : 1e9; };
+
+  const block = (c) => {
+    const items = r.data.filter((it) => it.category === c.id).sort((a, b) => sortKey(a) - sortKey(b) || a.id - b.id);
+    const cell = (it, [f, , t]) => `<td${t === 'num' ? ' style="text-align:right;white-space:nowrap"' : ''}>${t === 'num' ? fmtNum(val(it, f)) : esc(val(it, f))}</td>`;
+    const sum = items.reduce((a, it) => a + (Number((it.data || {}).amount) || 0), 0);
+    const rest = `<td colspan="${c.fields.length - 3 + (canEdit ? 1 : 0)}"></td>`;
+    const foot = c.vatTotal ? `<tr><td></td><td><b>Итого</b></td><td style="text-align:right"><b>${fmtNum(sum)}</b></td>${rest}</tr>
+      <tr><td></td><td>НДС 20%</td><td style="text-align:right">${fmtNum(sum * 0.2)}</td>${rest}</tr>
+      <tr><td></td><td><b>Всего к оплате</b></td><td style="text-align:right"><b>${fmtNum(sum * 1.2)}</b></td>${rest}</tr>` : '';
+    return `<h2>${esc(c.title)}</h2>
+      <div class="card" style="overflow-x:auto"><table>
+        <tr>${c.fields.map(([, h, t]) => `<th${t === 'num' ? ' style="text-align:right"' : ''}>${esc(h)}</th>`).join('')}${canEdit ? '<th></th>' : ''}</tr>
+        ${items.map((it) => `<tr>${c.fields.map((f) => cell(it, f)).join('')}${canEdit ? `<td style="white-space:nowrap">
+          <button class="ghost small" data-edit="${it.id}">Изменить</button>
+          ${isAdmin() ? `<button class="ghost small" data-del="${it.id}">Удалить</button>` : ''}</td>` : ''}</tr>`).join('')
+          || `<tr><td colspan="${c.fields.length + 1}" class="muted">Пусто</td></tr>`}
+        ${foot}
+      </table>
+      ${canEdit ? `<p><button class="ghost small" data-add="${c.id}">+ Добавить строку</button></p>` : ''}</div>`;
+  };
+
+  $view.innerHTML = `<h1>${esc(s.title)}</h1>
+    <p class="muted">Перенесено из «Система отчетности Сис админа.xlsx».${canEdit ? '' : ' У вас доступ только на просмотр.'}</p>
+    ${REF_CATS.map(block).join('')}
+    <dialog id="dlg" class="card" style="max-width:520px;width:92vw"><form method="dialog" id="df"></form></dialog>`;
+
+  const dlg = document.getElementById('dlg'), df = document.getElementById('df');
+  const openForm = (c, it) => {
+    df.innerHTML = `<h2 style="margin-top:0">${it ? 'Изменить строку' : 'Новая строка'} · ${esc(c.title)}</h2>
+      ${c.fields.map(([f, h, t]) => `<label for="f_${f}">${esc(h)}</label>
+        <input id="f_${f}" name="${f}" ${t === 'num' ? 'type="number" step="any"' : 'type="text"'} value="${esc(it ? val(it, f) ?? '' : '')}" ${f === 'title' ? 'required' : ''}>`).join('')}
+      <div class="row" style="margin-top:16px"><button class="primary" style="width:auto;margin:0" value="ok">Сохранить</button>
+        <button type="button" class="ghost" id="dcancel">Отмена</button></div><p class="err" id="derr"></p>`;
+    document.getElementById('dcancel').onclick = () => dlg.close();
+    df.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const data = { ...((it && it.data) || {}) };
+      let title = '';
+      c.fields.forEach(([f, , t]) => {
+        const v = df.elements[f].value.trim();
+        if (f === 'title') { title = v; return; }
+        if (v === '') delete data[f]; else data[f] = t === 'num' ? Number(v) : v;
+      });
+      const q = it ? sb.from('reference_items').update({ title, data }).eq('id', it.id)
+        : sb.from('reference_items').insert({ section_id: s.id, category: c.id, title, data });
+      const res = await q;
+      if (res.error) { document.getElementById('derr').textContent = errText(res.error); return; }
+      dlg.close(); toast('Сохранено'); viewReference(s);
+    };
+    dlg.showModal();
+  };
+  $view.querySelectorAll('button[data-add]').forEach((b) => b.onclick = () => openForm(REF_CATS.find((c) => c.id === b.dataset.add)));
+  $view.querySelectorAll('button[data-edit]').forEach((b) => b.onclick = () => {
+    const it = r.data.find((x) => String(x.id) === b.dataset.edit);
+    openForm(REF_CATS.find((c) => c.id === it.category), it);
+  });
+  $view.querySelectorAll('button[data-del]').forEach((b) => b.onclick = async () => {
+    const it = r.data.find((x) => String(x.id) === b.dataset.del);
+    if (!confirm(`Удалить строку «${it.title}»? Запись останется в журнале.`)) return;
+    const res = await sb.from('reference_items').delete().eq('id', it.id);
+    toast(res.error ? errText(res.error) : 'Удалено'); if (!res.error) viewReference(s);
+  });
 }
 
 async function viewDisc() {
