@@ -113,6 +113,7 @@ function viewHome() {
     <div class="tiles">
       <button class="tile admin" data-go="#/users"><b>Пользователи</b><small>кто что видит и заполняет</small></button>
       <button class="tile admin" data-go="#/log"><b>Журнал</b><small>кто, когда, что изменил</small></button>
+      <button class="tile admin" data-go="#/disc"><b>Расхождения</b><small>что не разобралось при переносе</small></button>
     </div>` : '';
   $view.innerHTML = `
     <h1>Разделы</h1>
@@ -123,7 +124,66 @@ function viewHome() {
 function viewSection(id) {
   const s = state.sections.find((x) => x.id === id);
   if (!s) { $view.innerHTML = '<p class="muted">Раздел не найден или закрыт для вас.</p>'; return; }
+  if (s.kind === 'requests') return viewRequests(s);
   $view.innerHTML = `<h1>${esc(s.title)}</h1><div class="card"><p class="muted">Раздел переносится из «${esc(s.source_sheet)}». Формы появятся на следующем этапе.</p></div>`;
+}
+
+const STATUS = { new: 'новая', open: 'в работе', done: 'выполнена', rejected: 'отказ' };
+const fmtDate = (d) => (d ? d.split('-').reverse().join('.') : '');
+
+async function viewRequests(s) {
+  $view.innerHTML = `<h1>${esc(s.title)}</h1><p class="muted">Загрузка…</p>`;
+  const { data, error } = await sb.from('requests').select('*').eq('section_id', s.id)
+    .order('submitted_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).limit(2000);
+  if (error) { $view.innerHTML = `<p class="err">${esc(errText(error))}</p>`; return; }
+  $view.innerHTML = `<h1>${esc(s.title)}</h1>
+    <div class="row" style="margin-bottom:12px">
+      <input id="q" type="search" placeholder="Поиск: номер, место, описание, фамилия" style="flex:1;min-width:220px">
+      <select id="st" style="width:auto"><option value="">все статусы</option>
+        ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+    </div>
+    <p class="muted" id="cnt"></p>
+    <div class="card" style="overflow-x:auto"><table>
+      <thead><tr><th>№</th><th>Место</th><th>Кто подал</th><th>Описание</th><th>Подана</th><th>Решена</th><th>Исполнитель</th><th>Комментарий</th><th>Статус</th></tr></thead>
+      <tbody id="rows"></tbody></table></div>`;
+  const draw = () => {
+    const q = document.getElementById('q').value.trim().toLowerCase();
+    const st = document.getElementById('st').value;
+    const list = data.filter((r) => (!st || r.status === st) &&
+      (!q || [r.number, r.place, r.submitted_by, r.description, r.executor, r.comment].join(' ').toLowerCase().includes(q)));
+    document.getElementById('cnt').textContent = `Заявок: ${list.length} из ${data.length}`;
+    document.getElementById('rows').innerHTML = list.slice(0, 500).map((r) => `<tr>
+      <td>${esc(r.number)}</td><td>${esc(r.place)}</td><td>${esc(r.submitted_by)}</td><td>${esc(r.description)}</td>
+      <td>${fmtDate(r.submitted_at)}</td><td>${fmtDate(r.resolved_at)}</td><td>${esc(r.executor)}</td>
+      <td>${esc(r.comment)}</td><td>${STATUS[r.status] || esc(r.status)}</td></tr>`).join('');
+  };
+  document.getElementById('q').oninput = draw;
+  document.getElementById('st').onchange = draw;
+  draw();
+}
+
+async function viewDisc() {
+  if (!isAdmin()) { location.hash = '#/'; return; }
+  $view.innerHTML = '<h1>Расхождения при переносе</h1><p class="muted">Загрузка…</p>';
+  const { data, error } = await sb.from('discrepancies').select('*').order('resolved').order('id');
+  if (error) { $view.innerHTML = `<p class="err">${esc(errText(error))}</p>`; return; }
+  const open = data.filter((d) => !d.resolved).length;
+  $view.innerHTML = `<h1>Расхождения при переносе</h1>
+    <p class="muted">Значения, которые не удалось разобрать однозначно. Открыто: ${open} из ${data.length}.
+    Исправьте значение в заявке (или в исходной таблице) и отметьте строку решённой.</p>
+    <div class="card" style="overflow-x:auto"><table>
+      <tr><th>Где</th><th>Значение в таблице</th><th>Что не так</th><th>Решение</th></tr>
+      ${data.map((d) => `<tr style="${d.resolved ? 'opacity:.5' : ''}">
+        <td>${esc(d.source)}<br><span class="muted">${esc(d.location)}</span></td>
+        <td>${esc(d.raw_value)}</td><td>${esc(d.note)}</td>
+        <td>${d.resolved ? esc(d.resolution || 'решено')
+          : `<div class="row"><input data-res="${d.id}" placeholder="Что сделано" style="min-width:160px"><button class="ghost small" data-ok="${d.id}">Решено</button></div>`}</td></tr>`).join('')}
+    </table></div>`;
+  $view.querySelectorAll('button[data-ok]').forEach((b) => b.onclick = async () => {
+    const inp = $view.querySelector(`input[data-res="${b.dataset.ok}"]`);
+    const r = await sb.from('discrepancies').update({ resolved: true, resolution: inp.value.trim() || 'решено' }).eq('id', b.dataset.ok);
+    toast(r.error ? errText(r.error) : 'Отмечено'); if (!r.error) viewDisc();
+  });
 }
 
 // ---------- пользователи ----------
@@ -266,6 +326,7 @@ async function route() {
   const h = location.hash || '#/';
   if (h === '#/users') return viewUsers();
   if (h === '#/log') return viewLog();
+  if (h === '#/disc') return viewDisc();
   if (h.startsWith('#/s/')) return viewSection(decodeURIComponent(h.slice(4)));
   viewHome();
 }
