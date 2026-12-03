@@ -1,0 +1,283 @@
+// Документы 4 департамента — оболочка программы: вход, главная, пользователи, журнал.
+'use strict';
+
+const cfg = window.APP_CONFIG;
+const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabasePublishableKey, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+});
+
+const $view = document.getElementById('view');
+const $top = document.getElementById('topbar');
+const state = { me: null, sections: [], needPassword: false };
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3500);
+}
+function errText(e) {
+  const m = (e && (e.message || e.error_description)) || String(e);
+  if (/Invalid login credentials/i.test(m)) return 'Неверная почта или пароль.';
+  if (/row-level security/i.test(m)) return 'Нет прав на это действие.';
+  if (/Password should be/i.test(m)) return 'Пароль слишком простой: нужно не меньше 8 символов.';
+  return m;
+}
+const fmtTime = (iso) => new Date(iso).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const isAdmin = () => state.me && state.me.role === 'admin' && state.me.active;
+const isOwner = () => isAdmin() && state.me.is_owner;
+
+// ---------- auth ----------
+// Приглашение или сброс пароля: Supabase возвращает сюда с type=invite|recovery.
+if (/type=(invite|recovery)/.test(location.hash + location.search)) state.needPassword = true;
+
+sb.auth.onAuthStateChange((event) => {
+  if (event === 'PASSWORD_RECOVERY') { state.needPassword = true; route(); }
+  if (event === 'SIGNED_OUT') { state.me = null; route(); }
+});
+
+async function loadMe() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { state.me = null; return; }
+  const { data, error } = await sb.from('profiles').select('*').eq('id', session.user.id).single();
+  if (error) { state.me = null; throw error; }
+  state.me = data;
+  const s = await sb.from('sections').select('*').eq('active', true).order('sort');
+  state.sections = s.data || [];
+}
+
+function viewLogin() {
+  $top.hidden = true;
+  $view.innerHTML = `
+    <form class="card narrow" id="f">
+      <div class="center"><img src="icon.svg" width="56" height="56" alt=""></div>
+      <h1 class="center">Документы 4 департамента</h1>
+      <label for="email">Почта</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="pw">Пароль</label>
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <button class="primary" type="submit">Войти</button>
+      <p class="center"><button type="button" class="link muted" id="forgot">Забыли пароль?</button></p>
+      <p class="err" id="e"></p>
+    </form>`;
+  const f = document.getElementById('f');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.pw.value });
+    btn.disabled = false;
+    if (error) { document.getElementById('e').textContent = errText(error); return; }
+    route();
+  };
+  document.getElementById('forgot').onclick = async () => {
+    const email = f.email.value.trim();
+    if (!email) { document.getElementById('e').textContent = 'Введите почту, на неё придёт ссылка.'; return; }
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    document.getElementById('e').textContent = error ? errText(error) : 'Если такая почта есть в программе, на неё пришла ссылка для нового пароля.';
+  };
+}
+
+function viewSetPassword() {
+  $top.hidden = true;
+  $view.innerHTML = `
+    <form class="card narrow" id="f">
+      <h1 class="center">Придумайте пароль</h1>
+      <p class="muted">Не меньше 8 символов. Этим паролем вы будете входить в программу.</p>
+      <label for="p1">Новый пароль</label>
+      <input id="p1" type="password" autocomplete="new-password" minlength="8" required>
+      <label for="p2">Ещё раз</label>
+      <input id="p2" type="password" autocomplete="new-password" minlength="8" required>
+      <button class="primary" type="submit">Сохранить</button>
+      <p class="err" id="e"></p>
+    </form>`;
+  const f = document.getElementById('f');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (f.p1.value !== f.p2.value) { document.getElementById('e').textContent = 'Пароли не совпадают.'; return; }
+    const { error } = await sb.auth.updateUser({ password: f.p1.value });
+    if (error) { document.getElementById('e').textContent = errText(error); return; }
+    state.needPassword = false;
+    history.replaceState(null, '', location.pathname);
+    toast('Пароль сохранён');
+    route();
+  };
+}
+
+// ---------- главная ----------
+function viewHome() {
+  const tiles = state.sections.map((s) => `
+    <button class="tile" data-go="#/s/${esc(s.id)}"><b>${esc(s.title)}</b><small>${esc(s.source_sheet)}</small></button>`).join('');
+  const admin = isAdmin() ? `
+    <h2>Администрирование</h2>
+    <div class="tiles">
+      <button class="tile admin" data-go="#/users"><b>Пользователи</b><small>кто что видит и заполняет</small></button>
+      <button class="tile admin" data-go="#/log"><b>Журнал</b><small>кто, когда, что изменил</small></button>
+    </div>` : '';
+  $view.innerHTML = `
+    <h1>Разделы</h1>
+    ${state.sections.length ? `<div class="tiles">${tiles}</div>` : '<p class="muted">Вам пока не открыт ни один раздел. Обратитесь к администратору.</p>'}
+    ${admin}`;
+}
+
+function viewSection(id) {
+  const s = state.sections.find((x) => x.id === id);
+  if (!s) { $view.innerHTML = '<p class="muted">Раздел не найден или закрыт для вас.</p>'; return; }
+  $view.innerHTML = `<h1>${esc(s.title)}</h1><div class="card"><p class="muted">Раздел переносится из «${esc(s.source_sheet)}». Формы появятся на следующем этапе.</p></div>`;
+}
+
+// ---------- пользователи ----------
+async function viewUsers() {
+  if (!isAdmin()) { location.hash = '#/'; return; }
+  $view.innerHTML = '<h1>Пользователи</h1><p class="muted">Загрузка…</p>';
+  const [p, a, all] = await Promise.all([
+    sb.from('profiles').select('*').order('role').order('email'),
+    sb.from('section_access').select('*'),
+    sb.from('sections').select('*').order('sort'),
+  ]);
+  if (p.error || a.error || all.error) { $view.innerHTML = `<p class="err">${esc(errText(p.error || a.error || all.error))}</p>`; return; }
+  let pending = [];
+  if (isOwner()) {
+    const d = await sb.from('default_access').select('*').order('email');
+    const known = new Set(p.data.map((u) => u.email));
+    const by = {};
+    (d.data || []).filter((r) => !known.has(r.email)).forEach((r) => {
+      by[r.email] ||= { email: r.email, full_name: null, role: 'employee', sections: [] };
+      if (r.full_name) by[r.email].full_name = r.full_name;
+      if (r.role === 'admin') by[r.email].role = 'admin';
+      if (r.section_id) by[r.email].sections.push(r.section_id);
+    });
+    pending = Object.values(by);
+  }
+  const acc = {};
+  a.data.forEach((r) => { (acc[r.user_id] ||= {})[r.section_id] = r.level; });
+  const groups = [...new Set(all.data.map((s) => s.source_sheet))];
+
+  const userCard = (u) => {
+    const own = u.is_owner;
+    const rights = u.role === 'admin'
+      ? '<p class="muted">Администратор видит и заполняет все разделы.</p>'
+      : `<div class="rights">${groups.map((g) => `<div class="grp">${esc(g)}</div>` + all.data.filter((s) => s.source_sheet === g).map((s) => {
+          const v = (acc[u.id] || {})[s.id] || '';
+          return `<span>${esc(s.title)}</span>
+            <select data-u="${u.id}" data-s="${esc(s.id)}" aria-label="${esc(s.title)}">
+              <option value="" ${v === '' ? 'selected' : ''}>нет доступа</option>
+              <option value="view" ${v === 'view' ? 'selected' : ''}>смотреть</option>
+              <option value="edit" ${v === 'edit' ? 'selected' : ''}>заполнять</option>
+            </select>`;
+        }).join('')).join('')}</div>`;
+    const ownerCtl = isOwner() && !own ? `
+      <div class="row">
+        <select data-role="${u.id}" aria-label="Роль">
+          <option value="employee" ${u.role === 'employee' ? 'selected' : ''}>сотрудник</option>
+          <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>администратор</option>
+        </select>
+        <button class="ghost small" data-active="${u.id}" data-val="${u.active ? 'false' : 'true'}">${u.active ? 'Отключить' : 'Включить'}</button>
+      </div>` : '';
+    return `<div class="card user">
+      <div class="user-head">
+        <div><b>${esc(u.full_name || u.email)}</b><br><span class="muted">${esc(u.email)}</span>
+          ${own ? ' <span class="badge">владелец</span>' : u.role === 'admin' ? ' <span class="badge">администратор</span>' : ''}
+          ${u.active ? '' : ' <span class="badge off">отключён</span>'}</div>
+        ${ownerCtl}
+      </div>${rights}</div>`;
+  };
+
+  const pendingHtml = isOwner() ? `
+    <h2>Допущены, но ещё не входили</h2>
+    ${pending.length ? pending.map((x) => `<div class="card user"><div class="user-head">
+        <div><b>${esc(x.full_name || x.email)}</b><br><span class="muted">${esc(x.email)}</span>
+        ${x.role === 'admin' ? ' <span class="badge">администратор</span>' : ''}</div>
+        <button class="ghost small" data-unpend="${esc(x.email)}">Убрать из списка</button></div>
+        <p class="muted">${x.role === 'admin' ? 'Все разделы' : `Разделов: ${x.sections.length}`}. Права применятся при первом входе.</p></div>`).join('')
+      : '<p class="muted">Нет.</p>'}
+    <h2>Добавить сотрудника</h2>
+    <form class="card" id="add">
+      <label for="ne">Почта</label><input id="ne" type="email" required>
+      <label for="nn">Имя</label><input id="nn" type="text" placeholder="Фамилия И. О.">
+      <p class="muted">Разделы отметите в его карточке после первого входа. Затем отправьте приглашение в Supabase:
+        Authentication → Users → Invite user, с той же почтой.</p>
+      <button class="primary" type="submit">Добавить в список допуска</button>
+    </form>` : '';
+
+  $view.innerHTML = `<h1>Пользователи</h1>${p.data.map(userCard).join('')}${pendingHtml}`;
+
+  $view.querySelectorAll('select[data-s]').forEach((sel) => sel.onchange = async () => {
+    const user_id = sel.dataset.u, section_id = sel.dataset.s, level = sel.value;
+    const r = level
+      ? await sb.from('section_access').upsert({ user_id, section_id, level })
+      : await sb.from('section_access').delete().match({ user_id, section_id });
+    toast(r.error ? errText(r.error) : 'Сохранено');
+  });
+  $view.querySelectorAll('select[data-role]').forEach((sel) => sel.onchange = async () => {
+    const r = await sb.from('profiles').update({ role: sel.value }).eq('id', sel.dataset.role);
+    toast(r.error ? errText(r.error) : 'Роль изменена'); viewUsers();
+  });
+  $view.querySelectorAll('button[data-active]').forEach((b) => b.onclick = async () => {
+    const r = await sb.from('profiles').update({ active: b.dataset.val === 'true' }).eq('id', b.dataset.active);
+    toast(r.error ? errText(r.error) : (b.dataset.val === 'true' ? 'Доступ включён' : 'Доступ закрыт')); viewUsers();
+  });
+  $view.querySelectorAll('button[data-unpend]').forEach((b) => b.onclick = async () => {
+    const r = await sb.from('default_access').delete().eq('email', b.dataset.unpend);
+    toast(r.error ? errText(r.error) : 'Убран из списка'); viewUsers();
+  });
+  const add = document.getElementById('add');
+  if (add) add.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const r = await sb.from('default_access').insert({ email: add.ne.value.trim().toLowerCase(), full_name: add.nn.value.trim() || null });
+    toast(r.error ? errText(r.error) : 'Добавлен. Теперь отправьте приглашение в Supabase.'); if (!r.error) viewUsers();
+  };
+}
+
+// ---------- журнал ----------
+async function viewLog() {
+  if (!isAdmin()) { location.hash = '#/'; return; }
+  $view.innerHTML = '<h1>Журнал</h1><p class="muted">Загрузка…</p>';
+  const { data, error } = await sb.from('audit_log').select('*').order('id', { ascending: false }).limit(200);
+  if (error) { $view.innerHTML = `<p class="err">${esc(errText(error))}</p>`; return; }
+  const act = { INSERT: 'добавил', UPDATE: 'изменил', DELETE: 'удалил' };
+  const diff = (o, n) => {
+    if (!o || !n) return esc(JSON.stringify(n || o));
+    return Object.keys(n).filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]) && !['updated_at', 'updated_by'].includes(k))
+      .map((k) => `${esc(k)}: ${esc(JSON.stringify(o[k]))} → ${esc(JSON.stringify(n[k]))}`).join('<br>');
+  };
+  $view.innerHTML = `<h1>Журнал</h1><p class="muted">Последние 200 изменений. Записи журнала нельзя изменить или удалить.</p>
+    <div class="card" style="overflow-x:auto"><table>
+      <tr><th>Когда</th><th>Кто</th><th>Что</th><th>Было → стало</th></tr>
+      ${data.map((r) => `<tr><td>${fmtTime(r.at)}</td><td>${esc(r.user_email || 'система')}</td>
+        <td>${act[r.action] || esc(r.action)} · ${esc(r.table_name)}</td><td class="diff">${diff(r.old_data, r.new_data)}</td></tr>`).join('')}
+    </table></div>`;
+}
+
+// ---------- роутер ----------
+async function route() {
+  if (state.needPassword) {
+    const { data: { session } } = await sb.auth.getSession();
+    if (session) return viewSetPassword();
+  }
+  try { await loadMe(); } catch (e) { toast(errText(e)); }
+  if (!state.me) return viewLogin();
+  if (!state.me.active) {
+    await sb.auth.signOut();
+    return toast('Ваш доступ к программе закрыт.');
+  }
+  $top.hidden = false;
+  document.getElementById('who').textContent = state.me.full_name || state.me.email;
+  const h = location.hash || '#/';
+  if (h === '#/users') return viewUsers();
+  if (h === '#/log') return viewLog();
+  if (h.startsWith('#/s/')) return viewSection(decodeURIComponent(h.slice(4)));
+  viewHome();
+}
+
+document.addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]');
+  if (go) location.hash = go.dataset.go;
+});
+document.getElementById('btn-home').onclick = () => (location.hash = '#/');
+document.getElementById('btn-logout').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; };
+window.addEventListener('hashchange', () => { if (!/access_token|type=/.test(location.hash)) route(); });
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// Даём Supabase разобрать ссылку из письма, затем показываем экран.
+setTimeout(route, 50);

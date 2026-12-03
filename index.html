@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Документы 4 департамента</title>
+  <meta name="theme-color" content="#1f5f8b">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <header id="topbar" hidden>
+    <button id="btn-home" class="link" aria-label="На главную">
+      <img src="icon.svg" alt="" width="28" height="28"><span>4 департамент</span>
+    </button>
+    <div class="right">
+      <span id="who" class="muted"></span>
+      <button id="btn-logout" class="ghost">Выйти</button>
+    </div>
+  </header>
+  <main id="view"><p class="center muted">Загрузка…</p></main>
+  <div id="toast" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
